@@ -101,7 +101,21 @@ textarea{min-height:140px;resize:vertical;line-height:1.4}
 .vid{width:100%;max-width:640px;margin:0 auto}
 /* Mientras nadie la ha adivinado, el reproductor ya está cargado pero fuera de la pantalla */
 .vid.stash{position:fixed;left:-300vw;top:0;width:min(480px,90vw);pointer-events:none}
-#view-stage.rv .lyrics{flex:0 1 auto;min-height:120px;max-height:24vh;padding-bottom:18px}
+#view-stage.rv .lyrics{flex:1 1 auto;min-height:34vh;padding-bottom:14vh}
+#view-stage.rv .vid{max-width:500px}
+#r-adjust summary{cursor:pointer;font-size:.88rem;color:var(--mute);font-weight:600}
+@media (min-width:960px) and (orientation:landscape){
+  /* iPad horizontal: la letra a la izquierda, el video y los datos a la derecha */
+  #view-stage.rv{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);grid-template-areas:"top top" "opts opts" "lyr vid" "lyr rev";grid-template-rows:auto auto auto 1fr;column-gap:18px;row-gap:12px;align-content:start}
+  #view-stage.rv .stage-top{grid-area:top}
+  #view-stage.rv .opts{grid-area:opts}
+  #view-stage.rv .lyrics{grid-area:lyr;height:calc(100vh - 170px);min-height:320px;align-self:start}
+  #view-stage.rv .vid{grid-area:vid;max-width:none}
+  #view-stage.rv .reveal{grid-area:rev;align-self:start;grid-template-columns:1fr;gap:8px;padding:12px}
+  #view-stage.rv #cover{display:none}
+  #view-stage.rv .reveal .acts{gap:8px}
+  #view-stage.rv .reveal .acts .btn{padding:9px 13px;font-size:.9rem;min-height:0}
+}
 .vframe{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
 .vframe iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 details.panel summary{cursor:pointer;font-weight:700}
@@ -198,10 +212,16 @@ details.panel[open] summary{margin-bottom:12px}
     <div><p class="hint" style="margin-bottom:4px">La canción es</p><h2 id="r-title"></h2><div class="a hint" id="r-artist"></div></div>
     <div class="resume">
       <p class="hint" id="r-resume-txt"></p>
-      <div class="row" id="r-adjust" hidden>
-        <button class="btn ghost small" id="r-minus" type="button">Empezar 5 s antes</button>
-        <button class="btn ghost small" id="r-plus" type="button">Empezar 5 s después</button>
-      </div>
+      <details id="r-adjust" hidden>
+        <summary>¿La letra no va con el video? Ajustar</summary>
+        <p class="hint" style="margin:8px 0">Si la letra sale antes de que la canten, toca «+». Si sale después, toca «−». <b id="r-shift"></b></p>
+        <div class="row">
+          <button class="btn ghost small" id="r-m5" type="button" aria-label="Menos 5 segundos">−5 s</button>
+          <button class="btn ghost small" id="r-m1" type="button" aria-label="Menos 1 segundo">−1 s</button>
+          <button class="btn ghost small" id="r-p1" type="button" aria-label="Más 1 segundo">+1 s</button>
+          <button class="btn ghost small" id="r-p5" type="button" aria-label="Más 5 segundos">+5 s</button>
+        </div>
+      </details>
       <div class="row"><button class="btn ghost small" id="r-sync" type="button" hidden>Sincronizar esta canción</button></div>
     </div>
     <p class="hint" id="r-vid-txt" hidden style="grid-column:1/-1"></p>
@@ -488,7 +508,7 @@ const ICON={
   play:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
   pause:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>'
 };
-let cs=null,lines=[],cur=-1,mode='idle',gen=0,readStart=0,tts=null,failedGen=-1,synthErrs=0,audio=null;
+let cs=null,lines=[],cur=-1,mode='idle',gen=0,readStart=0,tts=null,failedGen=-1,synthErrs=0,audio=null,vcur=null,followT=null;
 const calm=()=>window.matchMedia&&matchMedia('(prefers-reduced-motion:reduce)').matches;
 
 function openStage(id){
@@ -512,12 +532,14 @@ function renderLines(){
   });
   paintLines();
 }
+/* Línea marcada: la que va sonando en el video (si hay tiempos) o donde se quedó la lectura */
+function hlIdx(){return(mode==='revealed'&&vcur!==null)?vcur:cur}
 function paintLines(){
-  const open=$('showall').checked||mode==='revealed';
-  $('starthint').hidden=cur>=0;
+  const open=$('showall').checked||mode==='revealed',k=hlIdx();
+  $('starthint').hidden=k>=0||mode==='revealed';
   $('lyrics').querySelectorAll('.ln').forEach(p=>{
     const i=+p.dataset.i;
-    p.className='ln '+(i===cur?'now':i<cur?'read':'unread')+(!open&&i>cur?' veil':'');
+    p.className='ln '+(i===k?'now':i<k?'read':'unread')+(!open&&i>k?' veil':'');
   });
 }
 function setCur(i){
@@ -627,16 +649,41 @@ function refreshResume(){
   $('r-adjust').hidden=st===null;$('r-sync').hidden=st!==null;
   $('btn-here').textContent=st===null?'Reproducir la canción':'Reproducir desde '+fmt(st);
   if(st===null){
-    txt.textContent='Esta canción aún no tiene tiempos, así que empezará desde el principio. Sincronízala una vez y retomará donde se quedó la letra.';
+    txt.textContent='Esta canción aún no tiene tiempos, así que empezará desde el principio. Sincronízala una vez y retomará donde se quedó la letra, y la letra seguirá al video.';
     yt.href=link||ytSearch();yt.textContent=link?'Abrir en YouTube':'Buscar en YouTube';
     return;
   }
-  const where=fmt(st);
+  const where=fmt(st),sh=cs.shift||0;
+  $('r-shift').textContent=sh?'Ajuste actual: '+(sh>0?'+':'−')+Math.abs(sh)+' s.':'';
   txt.textContent='La letra se quedó en «'+lines[cur]+'». Retoma en '+where+'.'+((here||(link&&isYt(link)))?'':' Adelanta el video a ese minuto, o guarda el enlace de YouTube (Editar) para abrirlo directo ahí.');
   if(link&&isYt(link)){yt.href=ytAt(link,st);yt.textContent='Abrir en YouTube en '+where}
   else{yt.href=link||ytSearch();yt.textContent=link?'Abrir enlace':'Buscar en YouTube'}
 }
-function adjustStart(d){cs.shift=(cs.shift||0)+d;Store.put(Object.assign({},cs));refreshResume()}
+function adjustStart(d){cs.shift=(cs.shift||0)+d;Store.put(Object.assign({},cs));refreshResume();followTick()}
+/* La letra sigue al video: línea i = tiempo de la letra + ajuste guardado */
+function lineAt(t){
+  const ts=cs.times||[];
+  if(!ts.length||ts.length!==lines.length)return null;
+  const sh=cs.shift||0;let k=-1;
+  for(let i=0;i<ts.length;i++){if(ts[i]+sh<=t+0.25)k=i;else break}
+  return k;
+}
+function keepInView(i){
+  const box=$('lyrics'),el=box.querySelector('[data-i="'+i+'"]');if(!el)return;
+  const r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+  box.scrollTo({top:box.scrollTop+(r.top-b.top)-(b.height-r.height)/2,behavior:calm()?'auto':'smooth'});
+}
+function followTick(){
+  if(mode!=='revealed'||!ytp||!ytReady||typeof ytp.getPlayerState!=='function')return;
+  let st,t;try{st=ytp.getPlayerState();t=ytp.getCurrentTime()}catch(e){return}
+  if(st===0)return;                                   /* terminó: deja la última línea */
+  const k=(st===1||st===2||st===3)?lineAt(t):null;    /* sonando, en pausa o cargando */
+  if(k===vcur)return;
+  vcur=k;paintLines();
+  if(k!==null&&k>=0)keepInView(k);
+}
+function startFollow(){stopFollow();followT=setInterval(followTick,250)}
+function stopFollow(){if(followT){clearInterval(followT);followT=null}vcur=null}
 function reveal(){
   halt();stopPreview();mode='revealed';played.add(cs.id);
   $('who').textContent=cs.title;$('r-title').textContent=cs.title;$('r-artist').textContent=cs.artist||'';
@@ -650,6 +697,7 @@ function reveal(){
   if(ytp&&ytReady&&cs.vid&&NET.lyrics){stashVideo(false);vidNote('');playHere()}
   else if(ytp&&cs.vid&&NET.lyrics){stashVideo(false);vidNote('El video está cargando. Toca «Reproducir» en un momento.')}
   else if(!vidMsg&&NET.lyrics&&!cs.vid)vidNote('No hay video para esta canción. Guarda el enlace de YouTube en Editar.');
+  startFollow();
 }
 function noCover(){const d=document.createElement('div');d.className='nocover';d.textContent=(cs.title||'?').charAt(0).toUpperCase();return d}
 function stopPreview(){
@@ -667,11 +715,11 @@ function togglePreview(){
 }
 function replay(){
   stopPreview();$('reveal').hidden=true;$('controls').hidden=false;
-  stashVideo(true);$('view-stage').classList.remove('rv');
+  stashVideo(true);$('view-stage').classList.remove('rv');stopFollow();
   mode='idle';cur=-1;$('who').textContent='¿Qué canción es?';paintLines();setControls();
   $('lyrics').scrollTo({top:0});
 }
-function stopAll(){halt();stopPreview()}
+function stopAll(){halt();stopPreview();stopFollow()}
 function leaveStage(){stopAll();$('view-stage').hidden=true;$('view-lib').hidden=false;renderLib();window.scrollTo(0,0)}
 function pickRandom(){
   if(!songs.length){toast('Agrega canciones primero.');return}
@@ -820,8 +868,7 @@ function wire(){
   $('btn-preview').addEventListener('click',togglePreview);
   $('btn-again').addEventListener('click',replay);
   $('btn-nextsong').addEventListener('click',pickRandom);
-  $('r-minus').addEventListener('click',()=>adjustStart(-5));
-  $('r-plus').addEventListener('click',()=>adjustStart(5));
+  [['r-m5',-5],['r-m1',-1],['r-p1',1],['r-p5',5]].forEach(([id,d])=>$(id).addEventListener('click',()=>adjustStart(d)));
   $('r-sync').addEventListener('click',()=>openSync(cs.id));
   $('sy-back').addEventListener('click',leaveSync);
   $('sy-start').addEventListener('click',syStart);
