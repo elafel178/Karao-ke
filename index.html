@@ -98,7 +98,10 @@ textarea{min-height:140px;resize:vertical;line-height:1.4}
 .bigtap{min-height:22vh;font-size:1.4rem;width:100%}
 .clock{font-family:var(--display);font-weight:800;font-size:1.6rem;min-width:4ch;font-variant-numeric:tabular-nums;color:var(--amber)}
 @media (max-width:520px){.song{grid-template-columns:1fr}.song .acts{justify-content:flex-start}}
-.vid{grid-column:1/-1}
+.vid{width:100%;max-width:640px;margin:0 auto}
+/* Mientras nadie la ha adivinado, el reproductor ya está cargado pero fuera de la pantalla */
+.vid.stash{position:fixed;left:-300vw;top:0;width:min(480px,90vw);pointer-events:none}
+#view-stage.rv .lyrics{flex:0 1 auto;min-height:120px;max-height:24vh;padding-bottom:18px}
 .vframe{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
 .vframe iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 details.panel summary{cursor:pointer;font-weight:700}
@@ -171,6 +174,7 @@ details.panel[open] summary{margin-bottom:12px}
       <p class="hint">Opcional. Con una clave gratuita de YouTube, la app encuentra sola el video de cada canción. Sin clave, pega el enlace del video al editar la canción y también se reproduce aquí.</p>
       <label for="yt-key">Clave de YouTube <input type="password" id="yt-key" autocomplete="off" placeholder="Pega aquí la clave"></label>
       <div class="row"><button class="btn small" id="btn-key" type="button">Guardar clave</button><span class="hint" id="key-state"></span></div>
+      <p class="hint"><b>¿Te salen anuncios y tienes YouTube Premium?</b> El video de la app solo sabe que eres Premium si Safari tiene tu sesión de YouTube. En el iPad: 1) abre youtube.com en Safari e inicia sesión con la cuenta Premium; 2) en Ajustes › Apps › Safari apaga «Impedir seguimiento entre sitios»; 3) vuelve aquí y recarga la página.</p>
     </div>
   </details>
 </main>
@@ -188,6 +192,7 @@ details.panel[open] summary{margin-bottom:12px}
     </label>
   </div>
   <div class="lyrics" id="lyrics"></div>
+  <div class="vid stash" id="vid-box" hidden><div class="vframe"><div id="yt-player"></div></div></div>
   <div class="reveal" id="reveal" hidden>
     <div id="cover"></div>
     <div><p class="hint" style="margin-bottom:4px">La canción es</p><h2 id="r-title"></h2><div class="a hint" id="r-artist"></div></div>
@@ -200,7 +205,6 @@ details.panel[open] summary{margin-bottom:12px}
       <div class="row"><button class="btn ghost small" id="r-sync" type="button" hidden>Sincronizar esta canción</button></div>
     </div>
     <p class="hint" id="r-vid-txt" hidden style="grid-column:1/-1"></p>
-    <div class="vid" id="vid-box" hidden><div class="vframe"><div id="yt-player"></div></div></div>
     <div class="bar" id="pbar" hidden><i id="pfill"></i></div>
     <div class="acts">
       <button class="btn" id="btn-here" type="button" hidden>Reproducir la canción</button>
@@ -492,7 +496,9 @@ function openStage(id){
   stopAll();cs=s;lines=String(s.lyrics||'').split('\n').map(x=>x.trim()).filter(Boolean);cur=-1;mode='idle';
   $('view-lib').hidden=true;$('view-stage').hidden=false;
   $('who').textContent='¿Qué canción es?';$('reveal').hidden=true;$('controls').hidden=false;$('lang').value=s.lang||'es';
+  $('view-stage').classList.remove('rv');
   renderLines();setControls();window.scrollTo(0,0);
+  prepVideo();   /* deja el video cargado, fuera de pantalla, para arrancarlo al instante */
 }
 function renderLines(){
   const box=$('lyrics');box.textContent='';
@@ -639,8 +645,11 @@ function reveal(){
   else c.appendChild(noCover());
   $('btn-preview').hidden=!cs.preview||!!(NET.lyrics&&cs.vid);
   refreshResume();
-  $('reveal').hidden=false;$('controls').hidden=true;paintLines();
-  prepVideo();
+  $('reveal').hidden=false;$('controls').hidden=true;$('view-stage').classList.add('rv');paintLines();
+  /* Este mismo toque en «¡La sabe!» es el permiso que pide iPadOS para sonar */
+  if(ytp&&ytReady&&cs.vid&&NET.lyrics){stashVideo(false);vidNote('');playHere()}
+  else if(ytp&&cs.vid&&NET.lyrics){stashVideo(false);vidNote('El video está cargando. Toca «Reproducir» en un momento.')}
+  else if(!vidMsg&&NET.lyrics&&!cs.vid)vidNote('No hay video para esta canción. Guarda el enlace de YouTube en Editar.');
 }
 function noCover(){const d=document.createElement('div');d.className='nocover';d.textContent=(cs.title||'?').charAt(0).toUpperCase();return d}
 function stopPreview(){
@@ -658,6 +667,7 @@ function togglePreview(){
 }
 function replay(){
   stopPreview();$('reveal').hidden=true;$('controls').hidden=false;
+  stashVideo(true);$('view-stage').classList.remove('rv');
   mode='idle';cur=-1;$('who').textContent='¿Qué canción es?';paintLines();setControls();
   $('lyrics').scrollTo({top:0});
 }
@@ -712,7 +722,7 @@ async function syFinish(){
 function leaveSync(){if(sy&&sy.timer)clearInterval(sy.timer);sy=null;showOnly('view-lib');renderLib();window.scrollTo(0,0)}
 
 /* Reproductor de YouTube dentro de la app (solo funciona fuera de Claude) */
-let ytp=null,ytApi=null,revealGen=0,ytTries=0;
+let ytp=null,ytApi=null,vidGen=0,ytTries=0,ytReady=false,ytWant=null,vidMsg='';
 function loadYT(){
   if(window.YT&&YT.Player)return Promise.resolve();
   if(ytApi)return ytApi;
@@ -726,40 +736,57 @@ function loadYT(){
   });
   return ytApi;
 }
-function vidNote(t){const p=$('r-vid-txt');p.textContent=t||'';p.hidden=!t}
+function vidNote(t){vidMsg=t||'';const p=$('r-vid-txt');p.textContent=vidMsg;p.hidden=!vidMsg}
+function stashVideo(on){$('vid-box').classList.toggle('stash',!!on)}
+function syncCue(){
+  if(!ytp||!ytReady||!ytWant)return;
+  try{ytp.cueVideoById({videoId:ytWant.id,startSeconds:ytWant.st})}catch(e){}
+}
+function onYtReady(){
+  ytReady=true;syncCue();
+  if(mode==='revealed')vidNote('Listo. Toca «Reproducir».');
+}
+/* Al abrir la canción: encuentra el video y deja el reproductor listo, fuera de pantalla */
 async function prepVideo(){
-  $('btn-here').hidden=true;$('vid-box').hidden=true;$('btn-othervid').hidden=true;vidNote('');
+  const g=++vidGen;ytTries=0;
+  $('btn-here').hidden=true;$('btn-othervid').hidden=true;vidNote('');
+  stashVideo(true);$('vid-box').hidden=true;
   if(!NET.lyrics)return;
-  const g=++revealGen;ytTries=0;
   if(!cs.vid){
     if(!getKey()){vidNote('Para reproducirla aquí, pega el enlace del video en Editar o guarda una clave de YouTube en Ajustes.');return}
     vidNote('Buscando el video…');
     try{
       const ids=await ytFind(((cs.artist||'')+' '+cs.title).trim());
-      if(g!==revealGen)return;
+      if(g!==vidGen)return;
       if(!ids.length){vidNote('No encontré un video que se pueda reproducir aquí. Usa «Buscar en YouTube».');return}
       cs.vids=ids;cs.vid=ids[0];Store.put(Object.assign({},cs));
-    }catch(e){if(g===revealGen)vidNote(ytMsg);return}
+    }catch(e){if(g===vidGen)vidNote(ytMsg);return}
   }
-  vidNote('');$('btn-preview').hidden=true;refreshResume();
-  try{await loadYT()}catch(e){if(g===revealGen)vidNote('No pude cargar el reproductor de YouTube. Usa «Abrir en YouTube».');return}
-  if(g!==revealGen||mode!=='revealed')return;
+  vidNote('');
+  try{await loadYT()}catch(e){if(g===vidGen)vidNote('No pude cargar el reproductor de YouTube. Usa «Abrir en YouTube».');return}
+  if(g!==vidGen)return;
   $('vid-box').hidden=false;
-  const st=resumeAt()||0;
-  if(ytp&&typeof ytp.cueVideoById==='function')ytp.cueVideoById({videoId:cs.vid,startSeconds:st});
-  else if(!ytp)ytp=new YT.Player('yt-player',{videoId:cs.vid,playerVars:{playsinline:1,rel:0,modestbranding:1,start:st},events:{onError:onYtError}});
+  ytWant={id:cs.vid,st:resumeAt()||0};
+  if(!ytp){
+    ytReady=false;
+    ytp=new YT.Player('yt-player',{videoId:ytWant.id,playerVars:{playsinline:1,rel:0,modestbranding:1,start:ytWant.st},events:{onReady:onYtReady,onError:onYtError}});
+  }else syncCue();
   $('btn-here').hidden=false;$('btn-othervid').hidden=(cs.vids||[]).length<2;
+  if(mode==='revealed'){   /* adivinaron antes de que terminara de cargar */
+    stashVideo(false);$('btn-preview').hidden=true;refreshResume();
+    if(ytReady)vidNote('Listo. Toca «Reproducir».');
+  }
 }
-/* Un solo toque: carga y reproduce desde el segundo calculado (así el navegador lo permite) */
+/* Carga y reproduce desde el segundo donde se quedó la letra */
 function playHere(){
-  if(!ytp||typeof ytp.loadVideoById!=='function'){toast('El reproductor aún está cargando. Intenta en un momento.');return}
+  if(!ytp||!ytReady||typeof ytp.loadVideoById!=='function'){toast('El reproductor aún está cargando. Intenta en un momento.');return}
   try{ytp.loadVideoById({videoId:cs.vid,startSeconds:resumeAt()||0})}catch(e){}
 }
 function nextVideo(){
-  const vs=cs.vids||[];if(vs.length<2||!ytp||typeof ytp.cueVideoById!=='function')return;
+  const vs=cs.vids||[];if(vs.length<2||!ytp)return;
   cs.vid=vs[(Math.max(0,vs.indexOf(cs.vid))+1)%vs.length];
   Store.put(Object.assign({},cs));
-  try{ytp.cueVideoById({videoId:cs.vid,startSeconds:resumeAt()||0})}catch(e){}
+  ytWant={id:cs.vid,st:resumeAt()||0};syncCue();
   refreshResume();
 }
 function onYtError(e){
